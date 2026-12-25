@@ -1,0 +1,636 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebTorrent Downloader</title>
+
+<style>
+:root {
+  --bg:#0b1020;
+  --panel:#141c30;
+  --border:#26334e;
+  --text:#edf2ff;
+  --muted:#91a0bb;
+  --accent:#6d7cff;
+  --green:#21c995;
+  --red:#ff657a;
+}
+* {box-sizing:border-box}
+body {
+  margin:0;
+  background:var(--bg);
+  color:var(--text);
+  font-family:Arial,sans-serif;
+}
+header {
+  padding:25px max(20px,calc((100% - 1050px)/2));
+  border-bottom:1px solid var(--border);
+  background:#10182b;
+}
+header h1 {margin:0;font-size:25px}
+header p {color:var(--muted);margin-bottom:0}
+main {max-width:1050px;margin:28px auto;padding:0 18px}
+.panel {
+  background:var(--panel);
+  border:1px solid var(--border);
+  border-radius:15px;
+  padding:20px;
+  margin-bottom:18px;
+}
+h2 {font-size:18px;margin-top:0}
+textarea,input {
+  width:100%;
+  padding:13px;
+  border-radius:9px;
+  border:1px solid var(--border);
+  background:#0b1325;
+  color:white;
+  margin:8px 0 14px;
+}
+textarea {min-height:90px;resize:vertical}
+button {
+  background:var(--accent);
+  color:white;
+  border:0;
+  border-radius:9px;
+  padding:12px 17px;
+  cursor:pointer;
+  font-weight:bold;
+  margin:4px;
+}
+button:hover {filter:brightness(1.15)}
+button:disabled {opacity:.45;cursor:not-allowed}
+.secondary {background:#293650}
+.danger {background:#a83c51}
+.progress {
+  height:9px;
+  background:#28344b;
+  border-radius:10px;
+  overflow:hidden;
+  margin:12px 0;
+}
+.bar {
+  height:100%;
+  width:0%;
+  background:var(--green);
+  transition:width .3s;
+}
+.stats {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
+  gap:10px;
+  margin-top:15px;
+}
+.stat {
+  padding:13px;
+  background:#0c1427;
+  border-radius:9px;
+}
+.stat small {color:var(--muted)}
+.stat strong {display:block;margin-top:7px;font-size:17px}
+.file {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  border-bottom:1px solid var(--border);
+  padding:12px 0;
+}
+.file:last-child {border:0}
+.file small {color:var(--muted)}
+#log {color:var(--muted);font-size:13px;white-space:pre-wrap}
+.status {color:var(--green)}
+footer {
+  text-align:center;
+  color:var(--muted);
+  padding:25px;
+  font-size:12px;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <h1>⚡ WebTorrent Downloader</h1>
+  <p>Браузерный P2P-загрузчик для Windows</p>
+</header>
+
+<main>
+
+<section class="panel">
+  <h2>📥 Новая загрузка</h2>
+
+  <label>Magnet-ссылка</label>
+  <textarea id="magnet" placeholder="Вставь magnet:?xt=urn:btih:..."></textarea>
+
+  <label>Или выбери торрент-файл</label>
+  <input type="file" id="torrentFile" accept=".torrent">
+
+  <button id="startBtn">Начать загрузку</button>
+  <button class="secondary" id="clearInput">Очистить поля</button>
+</section>
+
+<section class="panel">
+  <h2>📊 Мониторинг</h2>
+  <div id="empty">Пока нет загрузок.</div>
+  <div id="torrents"></div>
+</section>
+
+<section class="panel">
+  <h2>📁 Файлы раздачи</h2>
+  <div id="files">
+    <span style="color:#91a0bb">Сначала добавь торрент.</span>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>📦 Архивация</h2>
+  <p style="color:#91a0bb">
+    Можно собрать все файлы выбранной раздачи в ZIP.
+    Архивация использует оперативную память браузера.
+  </p>
+  <button id="zipBtn" class="secondary" disabled>
+    Создать ZIP
+  </button>
+  <span id="zipStatus"></span>
+</section>
+
+<section class="panel">
+  <h2>⚙️ Управление</h2>
+  <button id="stopBtn" class="danger" disabled>
+    Остановить выбранную раздачу
+  </button>
+  <button id="removeBtn" class="secondary" disabled>
+    Удалить из списка
+  </button>
+  <p style="color:#91a0bb;font-size:12px">
+    При удалении загрузка прекращается и её данные в браузере удаляются.
+  </p>
+</section>
+
+<section class="panel">
+  <h2>📋 Журнал</h2>
+  <div id="log">Ожидание запуска...</div>
+</section>
+
+</main>
+
+<footer>
+  WEBTORRENT DOWNLOADER · BROWSER EDITION
+</footer>
+
+<script type="module">
+
+import WebTorrent from
+  "https://esm.sh/webtorrent@latest?bundle";
+
+import JSZip from
+  "https://esm.sh/jszip@3.10.1";
+
+const $ = id => document.getElementById(id);
+
+const client = new WebTorrent();
+
+let torrents = [];
+let selected = null;
+let busy = false;
+
+const trackers = [
+  "wss://tracker.openwebtorrent.com",
+  "wss://tracker.btorrent.xyz",
+  "wss://tracker.webtorrent.dev"
+];
+
+function log(message) {
+  $("log").textContent =
+    new Date().toLocaleTimeString() +
+    " — " + message + "\n" +
+    $("log").textContent;
+}
+
+function formatSize(bytes) {
+  if (!Number.isFinite(bytes)) return "—";
+
+  const units = ["Б","КБ","МБ","ГБ","ТБ"];
+  let i = 0;
+
+  while (bytes >= 1024 && i < units.length - 1) {
+    bytes /= 1024;
+    i++;
+  }
+
+  return bytes.toFixed(2) + " " + units[i];
+}
+
+function formatTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+
+  if (seconds > 3600) {
+    return Math.floor(seconds / 3600) + " ч.";
+  }
+
+  if (seconds > 60) {
+    return Math.floor(seconds / 60) + " мин.";
+  }
+
+  return Math.floor(seconds) + " сек.";
+}
+
+function updateUI() {
+
+  $("empty").style.display =
+    torrents.length ? "none" : "block";
+
+  $("torrents").innerHTML = "";
+
+  torrents.forEach(t => {
+
+    const progress = (t.progress || 0) * 100;
+    const speed = t.downloadSpeed || 0;
+
+    const card = document.createElement("div");
+    card.className = "panel";
+    card.style.marginTop = "12px";
+
+    const title = document.createElement("h2");
+    title.textContent = t.name || "Получение информации...";
+    card.append(title);
+
+    const progressLabel = document.createElement("div");
+    progressLabel.textContent =
+      "Прогресс: " + progress.toFixed(2) + "%";
+
+    card.append(progressLabel);
+
+    const progressBox = document.createElement("div");
+    progressBox.className = "progress";
+
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    bar.style.width = progress + "%";
+
+    progressBox.append(bar);
+    card.append(progressBox);
+
+    const stats = document.createElement("div");
+    stats.className = "stats";
+
+    const items = [
+      ["Скорость", formatSize(speed) + "/с"],
+      ["Пиры", String(t.numPeers || 0)],
+      ["Загружено", formatSize(t.downloaded || 0)],
+      ["Размер", formatSize(t.length || 0)],
+      ["Осталось", formatTime(t.timeRemaining / 1000)]
+    ];
+
+    items.forEach(([name, value]) => {
+
+      const box = document.createElement("div");
+      box.className = "stat";
+
+      const small = document.createElement("small");
+      small.textContent = name;
+
+      const strong = document.createElement("strong");
+      strong.textContent = value;
+
+      box.append(small, strong);
+      stats.append(box);
+    });
+
+    card.append(stats);
+
+    const select = document.createElement("button");
+    select.className = "secondary";
+    select.textContent =
+      selected === t ? "Выбрана" : "Выбрать";
+
+    select.onclick = () => {
+      selected = t;
+      updateUI();
+      updateFiles();
+    };
+
+    card.append(select);
+
+    if (t.done) {
+      const done = document.createElement("span");
+      done.className = "status";
+      done.textContent = " ✓ Завершено";
+      card.append(done);
+    }
+
+    $("torrents").append(card);
+  });
+
+  $("stopBtn").disabled = !selected;
+  $("removeBtn").disabled = !selected;
+  $("zipBtn").disabled = !selected;
+}
+
+function updateFiles() {
+
+  const area = $("files");
+  area.innerHTML = "";
+
+  if (!selected || !selected.files.length) {
+    area.textContent = "Файлы пока не найдены.";
+    return;
+  }
+
+  selected.files.forEach((file, index) => {
+
+    const row = document.createElement("div");
+    row.className = "file";
+
+    const info = document.createElement("div");
+
+    const name = document.createElement("div");
+    name.textContent = file.path;
+
+    const size = document.createElement("small");
+    size.textContent = formatSize(file.length);
+
+    info.append(name, size);
+
+    const button = document.createElement("button");
+    button.textContent = "Скачать";
+    button.onclick = () => saveFile(file);
+
+    row.append(info, button);
+    area.append(row);
+  });
+}
+
+async function saveFile(file) {
+
+  if (busy) return;
+
+  try {
+
+    busy = true;
+    log("Подготовка файла: " + file.name);
+
+    if ("showSaveFilePicker" in window) {
+
+      const handle = await window.showSaveFilePicker({
+        suggestedName: file.name
+      });
+
+      const writable = await handle.createWritable();
+      const reader = file.stream().getReader();
+
+      try {
+
+        while (true) {
+
+          const { value, done } = await reader.read();
+
+          if (done) break;
+
+          await writable.write(value);
+        }
+
+        await writable.close();
+
+      } catch (e) {
+
+        await writable.abort();
+        throw e;
+      }
+
+    } else {
+
+      const blob = await file.blob();
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.name;
+      a.click();
+
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    log("Файл сохранён: " + file.name);
+
+  } catch (e) {
+
+    if (e.name !== "AbortError") {
+      log("Ошибка сохранения: " + e.message);
+      alert(e.message);
+    }
+
+  } finally {
+    busy = false;
+  }
+}
+
+function addTorrent(source) {
+
+  if (!WebTorrent.WEBRTC_SUPPORT) {
+    alert("Браузер не поддерживает WebRTC.");
+    return;
+  }
+
+  log("Добавление раздачи...");
+
+  const torrent = client.add(
+    source,
+    { announce: trackers },
+    t => {
+
+      log("Получены метаданные: " + t.name);
+
+      selected = t;
+      updateUI();
+      updateFiles();
+    }
+  );
+
+  torrents.push(torrent);
+
+  torrent.on("metadata", () => {
+    selected = torrent;
+    updateUI();
+    updateFiles();
+    log("Найдена раздача: " + torrent.name);
+  });
+
+  torrent.on("done", () => {
+    log("Загрузка завершена: " + torrent.name);
+    updateUI();
+  });
+
+  torrent.on("warning", error => {
+    log("Предупреждение: " + error.message);
+  });
+
+  torrent.on("error", error => {
+    log("Ошибка: " + error.message);
+  });
+
+  updateUI();
+}
+
+$("startBtn").onclick = async () => {
+
+  const magnet = $("magnet").value.trim();
+  const torrentFile = $("torrentFile").files[0];
+
+  if (magnet && torrentFile) {
+    alert("Используй только один источник за раз.");
+    return;
+  }
+
+  if (magnet) {
+
+    if (!magnet.startsWith("magnet:?")) {
+      alert("Некорректная magnet-ссылка.");
+      return;
+    }
+
+    addTorrent(magnet);
+    return;
+  }
+
+  if (torrentFile) {
+
+    try {
+
+      const buffer = await torrentFile.arrayBuffer();
+
+      addTorrent(new Uint8Array(buffer));
+
+    } catch (e) {
+      alert("Ошибка чтения торрент-файла: " + e.message);
+    }
+
+    return;
+  }
+
+  alert("Вставь magnet-ссылку или выбери .torrent.");
+};
+
+$("clearInput").onclick = () => {
+  $("magnet").value = "";
+  $("torrentFile").value = "";
+};
+
+$("stopBtn").onclick = () => {
+
+  if (!selected) return;
+
+  selected.pause();
+  log("Загрузка приостановлена.");
+  updateUI();
+};
+
+$("removeBtn").onclick = () => {
+
+  if (!selected) return;
+
+  const torrent = selected;
+
+  if (!confirm("Удалить раздачу и остановить её?")) return;
+
+  torrent.destroy({ destroyStore: true }, error => {
+
+    if (error) {
+      log("Ошибка удаления: " + error.message);
+      return;
+    }
+
+    torrents = torrents.filter(t => t !== torrent);
+    selected = null;
+
+    updateUI();
+    updateFiles();
+
+    log("Раздача удалена.");
+  });
+};
+
+$("zipBtn").onclick = async () => {
+
+  if (!selected || busy) return;
+
+  const torrent = selected;
+
+  try {
+
+    busy = true;
+
+    $("zipStatus").textContent =
+      "Подготовка архива...";
+
+    const zip = new JSZip();
+
+    for (const file of torrent.files) {
+
+      $("zipStatus").textContent =
+        "Обработка: " + file.name;
+
+      const blob = await file.blob();
+
+      zip.file(file.path, blob);
+    }
+
+    $("zipStatus").textContent =
+      "Создание ZIP...";
+
+    const blob = await zip.generateAsync({
+      type: "blob",
+      compression: "STORE"
+    }, metadata => {
+
+      $("zipStatus").textContent =
+        "Архивация: " +
+        metadata.percent.toFixed(1) + "%";
+    });
+
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = (torrent.name || "torrent") + ".zip";
+    a.click();
+
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+    $("zipStatus").textContent =
+      "✓ Архив подготовлен для скачивания.";
+
+  } catch (e) {
+
+    $("zipStatus").textContent =
+      "Ошибка: " + e.message;
+
+    log("ZIP: " + e.message);
+
+  } finally {
+    busy = false;
+  }
+};
+
+setInterval(() => {
+  updateUI();
+}, 1000);
+
+log("WebTorrent готов.");
+
+if (!WebTorrent.WEBRTC_SUPPORT) {
+  log("Внимание: WebRTC не поддерживается.");
+}
+
+window.addEventListener("beforeunload", () => {
+  client.destroy();
+});
+
+</script>
+
+</body>
+</html>
